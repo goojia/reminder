@@ -1,0 +1,19 @@
+{
+  "name": "reminder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "start": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "d1:migrate": "wrangler d1 execute reminder-db --local --file=./schema.sql",
+    "d1:migrate:remote": "wrangler d1 execute reminder-db --remote --file=./schema.sql",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260923.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.137.0"
+  }
+}

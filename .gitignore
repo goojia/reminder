@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+*.log
+
+# 个人本地草稿目录，不入库
+新建文件夹/

@@ -1,0 +1,28 @@
+name = "reminder"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# 定时触发不在这里配置，在 Cloudflare 后台添加（表达式按 UTC，北京时间 = UTC+8）：
+#   0 2 * * *   → 北京 10:00，推倒计时 / 正计时 / 生日提醒（每天一次）
+#   30 12 * * * → 北京 20:30，推 88vip 填 2030 的任务
+#   30 1 * * *  → 北京 09:30，推 88vip 填 0930 的任务
+# 88vip 用到几个时刻（精确到分钟）就要配几条；免费额度每账号最多 5 条 Cron。
+# 换算：UTC 时 = 北京时 - 8，分钟不变。
+
+# 表结构只在 schema.sql 维护一份，Worker 启动时自动补建，部署前不必手动迁移。
+# 想显式执行仍然可用：本地 npm run d1:migrate / 远程 npm run d1:migrate:remote
+[[rules]]
+globs = ["**/*.sql"]
+type = "Text"
+fallthrough = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "reminder-db"
+# 先执行 npx wrangler d1 create reminder-db，再把返回的 database_id 粘贴到这里。
+# 走「Deploy to Cloudflare」按钮的话，这一步由 Cloudflare 自动完成。
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
