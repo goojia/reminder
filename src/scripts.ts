@@ -2,13 +2,17 @@ import {
   type CheckResult,
   type Env,
   type TaskRow,
+  WEBHOOK_KEY,
   beijingClock,
   dayDiff,
   deliver,
   diffInDays,
-  getWebhook,
+  getSetting,
   loadTasks,
+  minuteOfDay,
   ok,
+  parseHHMM,
+  snapToSlot,
   toUtcDay,
 } from "./lib";
 import { lunarToSolarDay } from "./lunar";
@@ -94,7 +98,7 @@ async function send(
 ): Promise<CheckResult> {
   if (matched.length === 0) return ok(copy.none);
 
-  const webhook = await getWebhook(env.DB);
+  const webhook = await getSetting(env.DB, WEBHOOK_KEY);
   if (!webhook) return { sent: 0, message: MISSING_WEBHOOK };
 
   const result = await deliver(matched, webhook);
@@ -207,20 +211,7 @@ const birthday: ScriptDef = {
   },
 };
 
-interface CycleTime {
-  hour: number;
-  minute: number;
-}
-
-// 时刻用 4 位 HHMM 北京时间，精确到分钟。
-function parseCycleTime(value: string): CycleTime | null {
-  if (!/^\d{4}$/.test(value)) return null;
-  const hour = Number(value.slice(0, 2));
-  const minute = Number(value.slice(2, 4));
-  if (hour > 23 || minute > 59) return null;
-  return { hour, minute };
-}
-
+// 时刻用 4 位 HHMM 北京时间填写；不落在 :00 / :30 的会顺延到下一格（见 lib 的 snapToSlot）。
 function parseCycleGroups(text: string): ParseResult {
   const lines = nonEmptyLines(text).map((l) => l.trim());
   if (lines.length % 2 !== 0) {
@@ -245,7 +236,7 @@ function parseCycleGroups(text: string): ParseResult {
 
     for (let idx = 0; idx < 3; idx++) {
       const raw = timeParts[idx + 1].trim();
-      if (parseCycleTime(raw) === null) {
+      if (parseHHMM(raw) === null) {
         return { error: `时间格式错误（需要4位 HHMM 北京时间，如 2200 表示 22:00）: ${raw}` };
       }
       records.push({
@@ -297,8 +288,9 @@ export const cycle: ScriptDef = {
     `每两行为一组，组与组之间不要留空行`,
     `第一行：起始日期 ---- 第1天时刻 ---- 第2天时刻 ---- 第3天时刻`,
     "第二行：第1天消息 ---- 第2天消息 ---- 第3天消息",
-    "日期 8 位 YYYYMMDD，时刻是 4 位 HHMM 北京时间（2200 表示 22:00），分钟不再受限",
-    "每个用到的时刻都要在后台配一条 Cron（UTC = 北京时间 - 8），缺配的时刻不会推送",
+    "日期 8 位 YYYYMMDD，时刻是 4 位 HHMM 北京时间（2200 表示 22:00）",
+    "推送只发生在每小时的 00 分和 30 分：填的分钟不在格上就顺延到下一格（0831→09:00，0801→08:30，2335→次日 00:00）",
+    "后台只需要一条 Cron：*/30 * * * *",
   ],
   example: [
     `20260530${SEP}2200${SEP}1200${SEP}0000`,
@@ -316,14 +308,20 @@ export const cycle: ScriptDef = {
       const extraParts = (row.extra ?? "").split(",");
       if (extraParts.length !== 2) continue;
 
-      const target = parseCycleTime(extraParts[0].trim());
+      const target = parseHHMM(extraParts[0].trim());
       const targetDayIndex = Number.parseInt(extraParts[1].trim(), 10);
       if (target === null || Number.isNaN(targetDayIndex)) continue;
 
+      // 只在实际命中的那一格收单：填 0831 的在第 09:00 那格命中。
+      const slot = snapToSlot(target);
+      if (slot.minute !== minuteOfDay(clock)) continue;
+
       const daysDiff = diffInDays(row.target_date, clock.yyyymmdd);
-      if (daysDiff === null || daysDiff < 0) continue;
-      if (daysDiff % 3 !== targetDayIndex) continue;
-      if (clock.hour === target.hour && clock.minute === target.minute) matched.push(row);
+      if (daysDiff === null) continue;
+      // 23:31–23:59 顺延到了第二天 00:00，所属的循环天数要退回去。
+      const ownDay = daysDiff - (slot.nextDay ? 1 : 0);
+      if (ownDay < 0 || ownDay % 3 !== targetDayIndex) continue;
+      matched.push(row);
     }
 
     return send(env, matched, {

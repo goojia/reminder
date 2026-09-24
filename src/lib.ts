@@ -91,22 +91,28 @@ export async function replaceTasks(
 }
 
 export const WEBHOOK_KEY = "webhook";
+export const DAILY_TIME_KEY = "daily_time";
+export const DEFAULT_DAILY_TIME = "1000";
 
-export async function getWebhook(db: D1Database): Promise<string> {
+export async function getSetting(db: D1Database, key: string): Promise<string> {
   const row = await db
     .prepare("SELECT value FROM app_settings WHERE key = ?")
-    .bind(WEBHOOK_KEY)
+    .bind(key)
     .first<{ value: string }>();
   return row?.value ?? "";
 }
 
-export async function setWebhook(db: D1Database, value: string): Promise<void> {
+export async function setSetting(db: D1Database, key: string, value: string): Promise<void> {
   await db
     .prepare(
       "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
-    .bind(WEBHOOK_KEY, value)
+    .bind(key, value)
     .run();
+}
+
+export async function getDailyTime(db: D1Database): Promise<string> {
+  return (await getSetting(db, DAILY_TIME_KEY)) || DEFAULT_DAILY_TIME;
 }
 
 export function beijingClock(now: Date = new Date()): BeijingClock {
@@ -138,6 +144,31 @@ export function beijingClock(now: Date = new Date()): BeijingClock {
     hour,
     minute: read("minute"),
   };
+}
+
+export function minuteOfDay(clock: BeijingClock): number {
+  return clock.hour * 60 + clock.minute;
+}
+
+export function parseHHMM(value: string): number | null {
+  if (!/^\d{4}$/.test(value)) return null;
+  const hour = Number(value.slice(0, 2));
+  const minute = Number(value.slice(2, 4));
+  if (hour > 23 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+// 后台只需要一条 */30 的 Cron，所以任何目标时刻都向上归到下一个 :00 或 :30。
+// 23:31–23:59 归到次日 00:00，用 nextDay 标记"这条属于昨天"。
+export const SLOT_MINUTES = 30;
+
+export function snapToSlot(minutes: number): { minute: number; nextDay: boolean } {
+  const snapped = Math.ceil(minutes / SLOT_MINUTES) * SLOT_MINUTES;
+  return snapped >= 1440 ? { minute: snapped - 1440, nextDay: true } : { minute: snapped, nextDay: false };
+}
+
+export function hhmm(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
 export function toUtcDay(yyyymmdd: string): number | null {
