@@ -246,7 +246,7 @@ function parseCycleGroups(text: string): ParseResult {
     for (let idx = 0; idx < 3; idx++) {
       const raw = timeParts[idx + 1].trim();
       if (parseCycleTime(raw) === null) {
-        return { error: `时间格式错误（需要4位 HHMM 北京时间，如 2030 表示 20:30）: ${raw}` };
+        return { error: `时间格式错误（需要4位 HHMM 北京时间，如 2200 表示 22:00）: ${raw}` };
       }
       records.push({
         target_date: startDate,
@@ -297,11 +297,11 @@ export const cycle: ScriptDef = {
     `每两行为一组，组与组之间不要留空行`,
     `第一行：起始日期 ---- 第1天时刻 ---- 第2天时刻 ---- 第3天时刻`,
     "第二行：第1天消息 ---- 第2天消息 ---- 第3天消息",
-    "日期 8 位 YYYYMMDD，时刻是 4 位 HHMM 北京时间（2030 表示 20:30），分钟不再受限",
+    "日期 8 位 YYYYMMDD，时刻是 4 位 HHMM 北京时间（2200 表示 22:00），分钟不再受限",
     "每个用到的时刻都要在后台配一条 Cron（UTC = 北京时间 - 8），缺配的时刻不会推送",
   ],
   example: [
-    `20260530${SEP}2000${SEP}2000${SEP}0930`,
+    `20260530${SEP}2200${SEP}1200${SEP}0000`,
     `88vip第一天(20:00:00至23:59:59)${SEP}88vip第二天(全天)${SEP}88vip第三天(0:00:00至中午10:00:00)`,
   ].join("\n"),
   parse: parseCycleGroups,
