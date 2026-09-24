@@ -7,8 +7,9 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/goojia/reminder)
 
-> 点这个按钮会引导你授权 GitHub、把仓库复制成你自己账号下的 Worker，
-> 并自动创建 D1 数据库、把 `database_id` 写回配置文件。全程在浏览器里完成，不需要本地环境。
+> 点这个按钮会引导你授权 GitHub、把仓库变成你自己账号下的 Worker，并接上 Workers Builds 做持续部署。
+> 数据库也不用你准备：`wrangler.toml` 里刻意不写 `database_id`，首次部署时 wrangler 会在**你的**账号里
+> 自动创建一条 D1 并绑定。全程在浏览器里完成，不需要本地环境，也不需要手动填任何 ID。
 
 ## 功能
 
@@ -24,6 +25,20 @@
 - 每次推送前在 D1 里按「提醒类型 + 北京时间刻度」原子占位，同一时刻重复触发不会重复发消息。
 - 推送内容按 UTF-8 字节自动分片（不超过企业微信 2048 字节上限），
   每片都校验 HTTP 状态码和返回体 `errcode`，失败原因显示在界面的执行日志里。
+
+## 数据库不需要你准备
+
+`wrangler.toml` 的 D1 绑定只声明 `binding` 和 `database_name`，**故意不写 `database_id`**。
+缺了这个字段，wrangler 会在部署前自动在你的账号里创建这条 D1 并完成绑定，部署日志里会看到
+`DB provisioned`。这样同一个仓库能被任何 Cloudflare 账号一键部署，也不会出现"指向别人数据库"的情况。
+
+两点副作用，知道就好：
+
+- 自动补建只创建、不写回配置文件，所以 `database_id` 会一直保持缺失，这是正常的。
+- 想改成自己预先建好的库，把 `database_name` 换成你的库名即可；`wrangler d1 execute <库名> --remote`
+  这类子命令按库名解析，不依赖 `database_id`（已实测）。
+
+表结构本身也不用你管：Worker 冷启动时会按 `schema.sql` 自动补建。
 
 ## 部署后必做三件事
 
@@ -54,8 +69,7 @@
 ```bash
 npm install
 npx wrangler login
-npx wrangler d1 create reminder-db       # 把返回的 database_id 填进 wrangler.toml
-npx wrangler deploy                      # 数据表会在首次请求时自动创建
+npx wrangler deploy    # 首次部署会自动创建 reminder-db 这条 D1，数据表在首次请求时建好
 ```
 
 部署完成后到后台加 Cron（见上面的换算表），本项目不在 `wrangler.toml` 里声明定时器，

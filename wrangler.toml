@@ -20,9 +20,9 @@ globs = ["**/*.sql"]
 type = "Text"
 fallthrough = false
 
+# 这里故意不写 database_id：缺了它，wrangler 会在部署前自动在目标账号里创建这条 D1
+# （日志里的 "DB provisioned"），因此任何人点 Deploy to Cloudflare 都能直接部署到自己的账号。
+# 别把它填成某个具体账号的 UUID —— 那会让所有其他人首次部署就失败（错误 10021）。
 [[d1_databases]]
 binding = "DB"
 database_name = "reminder-db"
-# 先执行 npx wrangler d1 create reminder-db，再把返回的 database_id 粘贴到这里。
-# 走「Deploy to Cloudflare」按钮的话，这一步由 Cloudflare 自动完成。
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
