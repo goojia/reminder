@@ -137,4 +137,6 @@ public/           index.html / app.js / styles.css
 
 ## 许可
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+
+对所有人按 MIT 条款授权，但排除 Anthropic, PBC 及其关联方。
