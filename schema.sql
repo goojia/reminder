@@ -14,7 +14,7 @@ create table if not exists app_settings (
   value text not null
 );
 
--- 定时推送的去重记录：stamp 为北京时间 yyyymmdd（每日类）或 yyyymmddHHMM（88vip）。
+-- 定时推送的去重记录：stamp 为北京时间 yyyymmdd，每类提醒每天占一次。
 -- 靠 (script, stamp) 主键 + insert or ignore 做原子占位，同时留下推送历史。
 create table if not exists push_log (
   script text not null,

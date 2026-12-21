@@ -24,8 +24,7 @@ const el = {
   openSettings: document.getElementById("open-settings"),
 };
 
-function scheduleHint(id) {
-  if (id === "cycle") return "填的时刻顺延到最近的 :00 / :30 推送";
+function scheduleHint() {
   return `每天 ${state.dailyAt} 之后的第一次触发`;
 }
 
@@ -106,7 +105,7 @@ function panelMarkup(item) {
         <div class="card-head card-head-row">
           <div>
             <h2>任务列表</h2>
-            <p>一行（88vip 为两行）一条任务，保存时会整体替换原有内容。</p>
+            <p>一行一条任务，保存时会整体替换原有内容。</p>
           </div>
           <button class="ghost-btn" type="button" id="insert-example">填入示例</button>
         </div>
@@ -152,7 +151,7 @@ function settingsMarkup() {
     "填 4 位 HHMM 北京时间，例如 <code>0930</code> 表示 9 点半。",
     "后台只需要一条 Cron（<code>*/30 * * * *</code>），推送只落在每小时的 00 分和 30 分。",
     "填的分钟不在格上就顺延到下一格，例如 <code>0929</code> 实际在 09:30 推、<code>0831</code> 实际在 09:00 推。",
-    "留空保存即恢复默认的 1000。88vip 不受这里影响，它按任务里各自填的时刻推。",
+    "留空保存即恢复默认的 1000。",
   ]
     .map((line) => `<li>${line}</li>`)
     .join("");
@@ -328,7 +327,7 @@ async function selectScript(id) {
   state.active = id;
   markActive(id);
   document.body.dataset.active = id;
-  setTopbar(`${item.icon} ${item.name}`, item.tagline, "载入中…", scheduleHint(id));
+  setTopbar(`${item.icon} ${item.name}`, item.tagline, "载入中…", scheduleHint());
 
   el.panel.innerHTML = panelMarkup(item);
   wireNotice();
