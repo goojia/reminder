@@ -6,8 +6,6 @@ const state = {
   drafts: new Map(),
   webhookConfigured: false,
   webhook: "",
-  dailyTime: "1000",
-  dailyAt: "10:00",
 };
 
 const el = {
@@ -25,7 +23,7 @@ const el = {
 };
 
 function scheduleHint() {
-  return `每天 ${state.dailyAt} 之后的第一次触发`;
+  return "每天由 Cron 触发一次，当天有任务就推送";
 }
 
 async function api(path, options) {
@@ -141,17 +139,16 @@ function settingsMarkup() {
   const hints = [
     "企业微信群 → 右上角 … → 群机器人 → 添加，复制 Webhook 地址。",
     "这里配置的地址对所有提醒同时生效，任务页不再单独填写。",
-    "修改后点保存，下一次定时检查就会推送到新地址。",
+    "修改后点保存，下一次 Cron 触发就会推送到新地址。",
   ]
     .map((line) => `<li>${escapeHtml(line)}</li>`)
     .join("");
 
-  const dailyHints = [
-    "倒计时 / 正计时 / 生日提醒每天推一次，这里定的是那一天的推送时刻。",
-    "填 4 位 HHMM 北京时间，例如 <code>0930</code> 表示 9 点半。",
-    "后台只需要一条 Cron（<code>*/30 * * * *</code>），推送只落在每小时的 00 分和 30 分。",
-    "填的分钟不在格上就顺延到下一格，例如 <code>0929</code> 实际在 09:30 推、<code>0831</code> 实际在 09:00 推。",
-    "留空保存即恢复默认的 1000。",
+  const cronHints = [
+    "所有提醒每天只推一次，触发时间由 Cloudflare 后台的 Cron 决定。",
+    "后台只需要一条 Cron，例如 <code>0 1 * * *</code>（UTC 01:00 = 北京时间 09:00）。",
+    "触发时不看具体时刻：当天有需要提醒的任务就直接推送。",
+    "当天已经推送过的话，重复触发也不会再发第二次。",
   ]
     .map((line) => `<li>${line}</li>`)
     .join("");
@@ -183,24 +180,13 @@ function settingsMarkup() {
 
       <section class="card">
         <div class="card-head">
-          <h2>每日推送时间</h2>
-          <p>实际推送时刻：<b id="daily-at">${escapeHtml(state.dailyAt)}</b></p>
+          <h2>定时触发</h2>
+          <p>每天由一条 Cron 触发一次，当天有任务就推送。</p>
         </div>
-        <label class="field">
-          <span class="field-label">HHMM（北京时间）</span>
-          <input
-            class="input"
-            id="daily-time"
-            type="text"
-            inputmode="numeric"
-            spellcheck="false"
-            maxlength="4"
-            placeholder="1000" />
-        </label>
 
         <details class="format" open>
           <summary>说明</summary>
-          <ol class="format-list">${dailyHints}</ol>
+          <ol class="format-list">${cronHints}</ol>
         </details>
       </section>
 
@@ -230,8 +216,6 @@ async function refreshSettings() {
   const data = await api("/api/settings");
   state.webhook = data.webhook;
   state.webhookConfigured = data.configured;
-  state.dailyTime = data.dailyTime;
-  state.dailyAt = data.dailyAt;
 }
 
 function appendLog(entry) {
@@ -274,20 +258,15 @@ async function selectSettings() {
 
   const root = el.panel;
   const input = root.querySelector("#webhook");
-  const dailyInput = root.querySelector("#daily-time");
-  const dailyAt = root.querySelector("#daily-at");
   const hint = root.querySelector("#hint");
   input.value = state.webhook;
-  dailyInput.value = state.dailyTime;
 
-  const dirty = () =>
-    input.value.trim() !== state.webhook || dailyInput.value.trim() !== state.dailyTime;
+  const dirty = () => input.value.trim() !== state.webhook;
   const syncHint = () => {
     hint.textContent = dirty() ? "有未保存的修改" : "";
     hint.classList.toggle("is-dirty", dirty());
   };
   input.addEventListener("input", syncHint);
-  dailyInput.addEventListener("input", syncHint);
 
   root.querySelector("#save-settings").addEventListener("click", async (event) => {
     const button = event.currentTarget;
@@ -296,19 +275,15 @@ async function selectSettings() {
       const result = await api("/api/settings", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ webhook: input.value, dailyTime: dailyInput.value }),
+        body: JSON.stringify({ webhook: input.value }),
       });
       state.webhook = result.webhook;
       state.webhookConfigured = true;
-      state.dailyTime = result.dailyTime;
-      state.dailyAt = result.dailyAt;
       input.value = result.webhook;
-      dailyInput.value = result.dailyTime;
-      dailyAt.textContent = result.dailyAt;
       root.querySelector("#settings-form .notice")?.remove();
       syncHint();
       el.count.textContent = "已配置";
-      toast(`已保存，每天 ${result.dailyAt} 推送`, "success");
+      toast("已保存，下一次定时触发就会推送到新地址", "success");
     } catch (error) {
       toast(`保存失败：${error.message}`, "error");
     } finally {

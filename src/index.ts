@@ -1,27 +1,16 @@
 import {
-  type BeijingClock,
   type Env,
-  DAILY_TIME_KEY,
-  DEFAULT_DAILY_TIME,
-  SLOT_MINUTES,
   WEBHOOK_KEY,
   beijingClock,
   claimSlot,
   countTasks,
   ensureSchema,
-  getDailyTime,
   getSetting,
-  hhmm,
   loadTasks,
-  minuteOfDay,
-  parseHHMM,
   replaceTasks,
   setSetting,
-  snapToSlot,
 } from "./lib";
 import { findScript, scripts, type ScriptDef } from "./scripts";
-
-const DAY_MS = 86_400_000;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -99,21 +88,9 @@ function normalizeWebhook(value: unknown): string | null {
   return null;
 }
 
-function dailySlotOf(raw: string): { minute: number; nextDay: boolean } {
-  return snapToSlot(parseHHMM(raw) ?? parseHHMM(DEFAULT_DAILY_TIME)!);
-}
-
 async function readSettings(env: Env): Promise<Response> {
-  const [webhook, dailyTime] = await Promise.all([
-    getSetting(env.DB, WEBHOOK_KEY),
-    getDailyTime(env.DB),
-  ]);
-  return json({
-    webhook,
-    configured: webhook !== "",
-    dailyTime,
-    dailyAt: hhmm(dailySlotOf(dailyTime).minute),
-  });
+  const webhook = await getSetting(env.DB, WEBHOOK_KEY);
+  return json({ webhook, configured: webhook !== "" });
 }
 
 async function saveSettings(request: Request, env: Env): Promise<Response> {
@@ -123,15 +100,8 @@ async function saveSettings(request: Request, env: Env): Promise<Response> {
   const webhook = normalizeWebhook(body.webhook);
   if (webhook === null) return json({ error: "请填写合法的推送地址（https，本地调试可用 http://127.0.0.1）" }, 400);
 
-  const rawDaily = typeof body.dailyTime === "string" ? body.dailyTime.trim() : "";
-  const dailyTime = rawDaily === "" ? DEFAULT_DAILY_TIME : rawDaily;
-  if (parseHHMM(dailyTime) === null) {
-    return json({ error: "每日推送时间需要 4 位 HHMM（如 0930 表示 9 点半），留空则恢复 1000" }, 400);
-  }
-
   await setSetting(env.DB, WEBHOOK_KEY, webhook);
-  await setSetting(env.DB, DAILY_TIME_KEY, dailyTime);
-  return json({ ok: true, webhook, dailyTime, dailyAt: hhmm(dailySlotOf(dailyTime).minute) });
+  return json({ ok: true, webhook });
 }
 
 async function runNow(request: Request, env: Env): Promise<Response> {
@@ -152,31 +122,26 @@ interface RunReport {
   message: string;
 }
 
-// 去重锁按「提醒类型 + 北京日期」占位：每天只推一次，后台 Cron 哪怕重复触发，
-// 同一类型当天也只发一条。
-async function runOnce(def: ScriptDef, env: Env, at: Date, clock: BeijingClock): Promise<RunReport> {
-  if (!(await claimSlot(env.DB, def.key, clock.yyyymmdd))) {
-    return { id: def.id, name: def.name, sent: 0, message: "本周期已执行，跳过重复推送" };
+// 去重锁按「提醒类型 + 北京日期」占位：每天只推一次，Cron 哪怕重复触发，
+// 同一类型当天也只发一条。（手动「立即执行」是强制推送，不走这把锁。）
+async function runOnce(def: ScriptDef, env: Env, at: Date): Promise<RunReport> {
+  const today = beijingClock(at).yyyymmdd;
+  if (!(await claimSlot(env.DB, def.key, today))) {
+    return { id: def.id, name: def.name, sent: 0, message: "今天已经推送过，跳过重复推送" };
   }
 
   const result = await def.check(env, at);
   return { id: def.id, name: def.name, sent: result.sent, message: result.message };
 }
 
-// 后台只配一条 */30 * * * *（每小时的 00 分和 30 分），每日推送时刻也归到格上：
-// 填的分钟不在格上就顺延到下一格。判定用的是 event.scheduledTime（计划触发的那一刻），
-// 不是执行时的墙上时钟，触发晚了几秒也不会把整格错过。
+// 后台每天只配一条 Cron。触发时不看具体时刻，直接按"今天"判断有没有要推的任务，
+// 命中就发；当天的日锁占上之后，重复触发都不会再发第二次。
+// 判定用的是 event.scheduledTime（计划触发的那一刻）而不是执行时的墙上时钟，
+// 触发晚几秒不影响"今天是哪天"的判断。
 async function runScheduled(env: Env, at: Date): Promise<RunReport[]> {
   await ensureSchema(env.DB);
-  const clock = beijingClock(at);
   const reports: RunReport[] = [];
-  const slot = dailySlotOf(await getDailyTime(env.DB));
-  if (minuteOfDay(clock) >= slot.minute) {
-    // 23:31–23:59 顺延到次日 00:00，推的仍然是"昨天"那一批任务，日锁也按昨天占。
-    const ownerAt = slot.nextDay ? new Date(at.getTime() - DAY_MS) : at;
-    const ownerClock = beijingClock(ownerAt);
-    for (const def of scripts) reports.push(await runOnce(def, env, ownerAt, ownerClock));
-  }
+  for (const def of scripts) reports.push(await runOnce(def, env, at));
   return reports;
 }
 
@@ -187,7 +152,7 @@ export default {
 
     await ensureSchema(env.DB);
     if (url.pathname === "/api/meta" && request.method === "GET") {
-      return json({ timezone: "Asia/Shanghai", slotMinutes: SLOT_MINUTES, scripts: scripts.map(describe) });
+      return json({ timezone: "Asia/Shanghai", scripts: scripts.map(describe) });
     }
 
     if (url.pathname === "/api/status" && request.method === "GET") {
