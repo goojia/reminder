@@ -23,7 +23,7 @@ const el = {
 };
 
 function scheduleHint() {
-  return "每天由 Cron 触发一次，当天有任务就推送";
+  return "Cron 每次触发都按当天任务推送";
 }
 
 async function api(path, options) {
@@ -145,10 +145,9 @@ function settingsMarkup() {
     .join("");
 
   const cronHints = [
-    "所有提醒每天只推一次，触发时间由 Cloudflare 后台的 Cron 决定。",
-    "后台只需要一条 Cron，例如 <code>0 1 * * *</code>（UTC 01:00 = 北京时间 09:00）。",
-    "触发时不看具体时刻：当天有需要提醒的任务就直接推送。",
-    "当天已经推送过的话，重复触发也不会再发第二次。",
+    "触发时间完全由 Cloudflare 后台的 Cron 决定，例如 <code>0 1 * * *</code>（UTC 01:00 = 北京时间 09:00）。",
+    "触发时不看具体时刻：只要是当天的任务，命中了就直接推送。",
+    "没有\"每天只推一次\"的限制：触发几次就推几次，配几条 Cron 由你决定。",
   ]
     .map((line) => `<li>${line}</li>`)
     .join("");
@@ -181,7 +180,7 @@ function settingsMarkup() {
       <section class="card">
         <div class="card-head">
           <h2>定时触发</h2>
-          <p>每天由一条 Cron 触发一次，当天有任务就推送。</p>
+          <p>每次 Cron 触发都会检查当天任务，命中就推送。</p>
         </div>
 
         <details class="format" open>
@@ -365,7 +364,7 @@ async function selectScript(id) {
 
   el.panel.querySelector("#execute").addEventListener("click", async (event) => {
     const button = event.currentTarget;
-    if (!window.confirm(`立即执行「${item.name}」？命中的任务会真实推送到企业微信群，且不受定时去重限制。`)) return;
+    if (!window.confirm(`立即执行「${item.name}」？命中的任务会真实推送到企业微信群。`)) return;
     button.disabled = true;
     try {
       const result = await api("/api/execute", {
