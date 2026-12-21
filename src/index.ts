@@ -19,7 +19,7 @@ import {
   setSetting,
   snapToSlot,
 } from "./lib";
-import { cycle, dailyScripts, findScript, scripts, type ScriptDef } from "./scripts";
+import { findScript, scripts, type ScriptDef } from "./scripts";
 
 const DAY_MS = 86_400_000;
 
@@ -152,20 +152,10 @@ interface RunReport {
   message: string;
 }
 
-// 去重锁的粒度由触发器决定：每日类推一次就锁一整天，88vip 只锁一个 30 分钟刻度，
-// 这样后台 Cron 哪怕重复触发，同一格也只发一条；不同格的任务互不影响。
-async function runOnce(
-  def: ScriptDef,
-  env: Env,
-  at: Date,
-  clock: BeijingClock,
-  scope: "day" | "minute"
-): Promise<RunReport> {
-  const stamp =
-    scope === "day"
-      ? clock.yyyymmdd
-      : `${clock.yyyymmdd}${String(clock.hour).padStart(2, "0")}${String(clock.minute).padStart(2, "0")}`;
-  if (!(await claimSlot(env.DB, def.key, stamp))) {
+// 去重锁按「提醒类型 + 北京日期」占位：每天只推一次，后台 Cron 哪怕重复触发，
+// 同一类型当天也只发一条。
+async function runOnce(def: ScriptDef, env: Env, at: Date, clock: BeijingClock): Promise<RunReport> {
+  if (!(await claimSlot(env.DB, def.key, clock.yyyymmdd))) {
     return { id: def.id, name: def.name, sent: 0, message: "本周期已执行，跳过重复推送" };
   }
 
@@ -173,20 +163,19 @@ async function runOnce(
   return { id: def.id, name: def.name, sent: result.sent, message: result.message };
 }
 
-// 后台只配一条 */30 * * * *（每小时的 00 分和 30 分），所以所有时刻都归到格上：
+// 后台只配一条 */30 * * * *（每小时的 00 分和 30 分），每日推送时刻也归到格上：
 // 填的分钟不在格上就顺延到下一格。判定用的是 event.scheduledTime（计划触发的那一刻），
 // 不是执行时的墙上时钟，触发晚了几秒也不会把整格错过。
 async function runScheduled(env: Env, at: Date): Promise<RunReport[]> {
   await ensureSchema(env.DB);
   const clock = beijingClock(at);
-  const reports: RunReport[] = [await runOnce(cycle, env, at, clock, "minute")];
-
+  const reports: RunReport[] = [];
   const slot = dailySlotOf(await getDailyTime(env.DB));
   if (minuteOfDay(clock) >= slot.minute) {
     // 23:31–23:59 顺延到次日 00:00，推的仍然是"昨天"那一批任务，日锁也按昨天占。
     const ownerAt = slot.nextDay ? new Date(at.getTime() - DAY_MS) : at;
-    const dailyScriptsAt = beijingClock(ownerAt);
-    for (const def of dailyScripts) reports.push(await runOnce(def, env, ownerAt, dailyScriptsAt, "day"));
+    const ownerClock = beijingClock(ownerAt);
+    for (const def of scripts) reports.push(await runOnce(def, env, ownerAt, ownerClock));
   }
   return reports;
 }

@@ -9,10 +9,7 @@ import {
   diffInDays,
   getSetting,
   loadTasks,
-  minuteOfDay,
   ok,
-  parseHHMM,
-  snapToSlot,
   toUtcDay,
 } from "./lib";
 import { lunarToSolarDay } from "./lunar";
@@ -211,131 +208,7 @@ const birthday: ScriptDef = {
   },
 };
 
-// 时刻用 4 位 HHMM 北京时间填写；不落在 :00 / :30 的会顺延到下一格（见 lib 的 snapToSlot）。
-function parseCycleGroups(text: string): ParseResult {
-  const lines = nonEmptyLines(text).map((l) => l.trim());
-  if (lines.length % 2 !== 0) {
-    return { error: "任务必须每两行为一组（第一行日期和时间，第二行三条消息）" };
-  }
-
-  const records: Record[] = [];
-  for (let i = 0; i < lines.length; i += 2) {
-    const timeParts = lines[i].split(SEP);
-    if (timeParts.length !== 4) {
-      return { error: `时间行格式错误（需要 日期----时间1----时间2----时间3）: ${lines[i]}` };
-    }
-    const startDate = timeParts[0].trim();
-    if (toUtcDay(startDate) === null) {
-      return { error: `日期格式错误（需要8位有效数字）: ${startDate}` };
-    }
-
-    const messages = lines[i + 1].split(SEP);
-    if (messages.length !== 3) {
-      return { error: `消息行格式错误（需要 消息1----消息2----消息3）: ${lines[i + 1]}` };
-    }
-
-    for (let idx = 0; idx < 3; idx++) {
-      const raw = timeParts[idx + 1].trim();
-      if (parseHHMM(raw) === null) {
-        return { error: `时间格式错误（需要4位 HHMM 北京时间，如 2200 表示 22:00）: ${raw}` };
-      }
-      records.push({
-        target_date: startDate,
-        message: messages[idx].trim(),
-        extra: `${raw},${idx}`,
-      });
-    }
-  }
-
-  return { records };
-}
-
-function serializeCycle(rows: TaskRow[]): string {
-  const order: string[] = [];
-  const grouped = new Map<string, { times: Map<number, string>; messages: Map<number, string> }>();
-
-  for (const row of rows) {
-    const key = row.target_date;
-    if (!grouped.has(key)) {
-      grouped.set(key, { times: new Map(), messages: new Map() });
-      order.push(key);
-    }
-    const [time = "", index = "0"] = (row.extra ?? "").split(",");
-    const slot = Number.parseInt(index, 10);
-    const group = grouped.get(key)!;
-    group.times.set(slot, time);
-    group.messages.set(slot, row.message);
-  }
-
-  const lines: string[] = [];
-  for (const date of order) {
-    const group = grouped.get(date)!;
-    const time = (slot: number) => group.times.get(slot) ?? "0000";
-    const msg = (slot: number) => group.messages.get(slot) ?? "";
-    lines.push([date, time(0), time(1), time(2)].join(SEP));
-    lines.push([msg(0), msg(1), msg(2)].join(SEP));
-  }
-  return lines.join("\n");
-}
-
-export const cycle: ScriptDef = {
-  id: "cycle",
-  key: "cycle_reminder",
-  name: "88vip",
-  icon: "🛒",
-  tagline: "以起始日为第 1 天的三天循环，每天按指定时刻推送",
-  format: [
-    `每两行为一组，组与组之间不要留空行`,
-    `第一行：起始日期 ---- 第1天时刻 ---- 第2天时刻 ---- 第3天时刻`,
-    "第二行：第1天消息 ---- 第2天消息 ---- 第3天消息",
-    "日期 8 位 YYYYMMDD，时刻是 4 位 HHMM 北京时间（2200 表示 22:00）",
-    "推送只发生在每小时的 00 分和 30 分：填的分钟不在格上就顺延到下一格（0831→09:00，0801→08:30，2335→次日 00:00）",
-    "后台只需要一条 Cron：*/30 * * * *",
-  ],
-  example: [
-    `20260530${SEP}2200${SEP}1200${SEP}0000`,
-    `88vip第一天(20:00:00至23:59:59)${SEP}88vip第二天(全天)${SEP}88vip第三天(0:00:00至中午10:00:00)`,
-  ].join("\n"),
-  parse: parseCycleGroups,
-  serialize: serializeCycle,
-  async check(env, now) {
-    const clock = beijingClock(now);
-    const rows = await loadTasks(env.DB, cycle.key);
-    if (rows.length === 0) return ok("没有配置任何88vip任务");
-
-    const matched: TaskRow[] = [];
-    for (const row of rows) {
-      const extraParts = (row.extra ?? "").split(",");
-      if (extraParts.length !== 2) continue;
-
-      const target = parseHHMM(extraParts[0].trim());
-      const targetDayIndex = Number.parseInt(extraParts[1].trim(), 10);
-      if (target === null || Number.isNaN(targetDayIndex)) continue;
-
-      // 只在实际命中的那一格收单：填 0831 的在第 09:00 那格命中。
-      const slot = snapToSlot(target);
-      if (slot.minute !== minuteOfDay(clock)) continue;
-
-      const daysDiff = diffInDays(row.target_date, clock.yyyymmdd);
-      if (daysDiff === null) continue;
-      // 23:31–23:59 顺延到了第二天 00:00，所属的循环天数要退回去。
-      const ownDay = daysDiff - (slot.nextDay ? 1 : 0);
-      if (ownDay < 0 || ownDay % 3 !== targetDayIndex) continue;
-      matched.push(row);
-    }
-
-    return send(env, matched, {
-      none: "当前时间没有需要发送的88vip提醒",
-      done: (total) => `已发送 ${total} 条88vip提醒`,
-    });
-  },
-};
-
-export const scripts: ScriptDef[] = [countdown, countup, birthday, cycle];
-
-// 三个每日类只关心"今天要不要推"，由 Worker 每天跑一次即可；
-// cycle 精确到分钟，要靠与目标时刻一一对应的 Cron 触发。
-export const dailyScripts: ScriptDef[] = [countdown, countup, birthday];
+export const scripts: ScriptDef[] = [countdown, countup, birthday];
 
 export function findScript(id: string): ScriptDef | undefined {
   return scripts.find((s) => s.id === id);

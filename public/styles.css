@@ -39,7 +39,6 @@
 .accent-countdown { --accent: #2563eb; }
 .accent-countup { --accent: #0d9488; }
 .accent-birthday { --accent: #db2777; }
-.accent-cycle { --accent: #7c3aed; }
 .accent-settings { --accent: #475569; }
 
 * { box-sizing: border-box; }
