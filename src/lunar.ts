@@ -1,3 +1,7 @@
+// 农历换算（1900–2100）。lunarInfo 每年一个数：
+//   低 4 位   闰月月份，0 表示这一年没有闰月
+//   0x10000   闰月是大月(30)还是小月(29)
+//   其余 12 位 正月到十二月的大小月，0x8000 是正月，逐位右移
 const lunarInfo = [
   0x04bd8, 0x04ae0, 0x0a570, 0x054d5, 0x0d260, 0x0d950, 0x16554, 0x056a0, 0x09ad0, 0x055d2,
   0x04ae0, 0x0a5b6, 0x0a4d0, 0x0d250, 0x1d255, 0x0b540, 0x0d6a0, 0x0ada2, 0x095b0, 0x14977,
@@ -22,43 +26,64 @@ const lunarInfo = [
   0x0d520,
 ];
 
-function leapMonth(year: number): number {
-  return lunarInfo[year - 1900] & 0xf;
+// 1900 年正月初一对应 1900-01-31（UTC 零点）。
+const LUNAR_EPOCH_UTC = Date.UTC(1900, 0, 31);
+const DAY_MS = 86_400_000;
+
+const MIN_LUNAR_YEAR = 1900;
+const MAX_LUNAR_YEAR = 2100;
+
+function info(year: number): number {
+  return lunarInfo[year - 1900];
 }
 
-function leapDays(year: number): number {
-  if (leapMonth(year)) return lunarInfo[year - 1900] & 0x10000 ? 30 : 29;
-  return 0;
+/** 这一年的闰月月份，0 表示无闰月。 */
+function leapMonth(year: number): number {
+  return info(year) & 0xf;
+}
+
+function leapMonthDays(year: number): number {
+  if (!leapMonth(year)) return 0;
+  return info(year) & 0x10000 ? 30 : 29;
 }
 
 function yearDays(year: number): number {
   let sum = 348;
-  for (let i = 0x8000; i > 0x8; i >>= 1) {
-    sum += lunarInfo[year - 1900] & i ? 1 : 0;
+  for (let bit = 0x8000; bit > 0x8; bit >>= 1) {
+    if (info(year) & bit) sum += 1;
   }
-  return sum + leapDays(year);
+  return sum + leapMonthDays(year);
 }
 
-function monthDays(year: number, month: number): number {
-  if (month > 12 || month < 1) return 0;
-  if (leapMonth(year) && month === leapMonth(year)) {
-    return lunarInfo[year - 1900] & 0x10000 ? 30 : 29;
-  }
-  let m = month;
-  if (leapMonth(year) && m > leapMonth(year)) m--;
-  return lunarInfo[year - 1900] & (0x10000 >> m) ? 30 : 29;
+/**
+ * 农历某月有多少天。month 取 1–12，指"正常月"的天数：
+ * 闰月不参与，闰月生日按同名正常月过。
+ */
+export function lunarMonthDays(year: number, month: number): number {
+  if (month < 1 || month > 12) return 0;
+  return info(year) & (0x10000 >> month) ? 30 : 29;
 }
 
-export function lunarToSolarDay(year: number, month: number, day: number): number | null {
-  if (year < 1900 || year > 2100) return null;
-  const leap = leapMonth(year);
-  let realMonth = month;
-  if (leap && month > leap) realMonth = month + 1;
-
+/** 从正月初一数到 month 月 1 日的天数，闰月算在同名月之后。 */
+function monthOffset(year: number, month: number): number {
   let offset = 0;
-  for (let i = 1900; i < year; i++) offset += yearDays(i);
-  for (let i = 1; i < realMonth; i++) offset += monthDays(year, i);
-  offset += day - 1;
+  for (let y = MIN_LUNAR_YEAR; y < year; y++) offset += yearDays(y);
 
-  return Date.UTC(1900, 0, 31) + offset * 86_400_000;
+  const leap = leapMonth(year);
+  for (let m = 1; m < month; m++) {
+    offset += lunarMonthDays(year, m);
+    if (m === leap) offset += leapMonthDays(year);
+  }
+  return offset;
+}
+
+/**
+ * 农历年月日换算成 UTC 毫秒时间戳（当天零点）。
+ * 日期不合法（月份越界、当月没有这一天）返回 null，不会像旧实现那样顺延到下个月。
+ */
+export function lunarToSolarDay(year: number, month: number, day: number): number | null {
+  if (!Number.isInteger(year) || year < MIN_LUNAR_YEAR || year > MAX_LUNAR_YEAR) return null;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(day) || day < 1 || day > lunarMonthDays(year, month)) return null;
+  return LUNAR_EPOCH_UTC + (monthOffset(year, month) + day - 1) * DAY_MS;
 }

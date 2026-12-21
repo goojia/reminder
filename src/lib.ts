@@ -24,29 +24,29 @@ export interface BeijingClock {
 // 建表语句只在 schema.sql 里维护一份：迁移命令用它，运行时也读它，不会走偏。
 import schemaSql from "../schema.sql";
 
-let schemaEnsured: Promise<void> | null = null;
+const SCHEMA_STATEMENTS = schemaSql
+  .split(";")
+  .map((sql) => sql.replace(/^\s*--.*$/gm, "").trim())
+  .filter((sql) => sql !== "");
+
+// 按 db 实例分别缓存：本地和远程（或换一个绑定）的 db 对象不会共用同一个状态。
+const schemaEnsured = new WeakMap<D1Database, Promise<void>>();
 
 // isolate 冷启动时补建一次即可，避免每个请求多付 DDL 往返，
 // 也让一键部署的人不必先手动跑迁移。
 export function ensureSchema(db: D1Database): Promise<void> {
-  if (!schemaEnsured) {
-    const statements = schemaSql
-      .split("\n")
-      .filter((line) => !line.trimStart().startsWith("--"))
-      .join("\n")
-      .split(";")
-      .map((sql) => sql.trim())
-      .filter((sql) => sql !== "")
-      .map((sql) => db.prepare(sql));
-    schemaEnsured = db
-      .batch(statements)
+  let ready = schemaEnsured.get(db);
+  if (!ready) {
+    ready = db
+      .batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)))
       .then(() => undefined)
       .catch((error: unknown) => {
-        schemaEnsured = null;
+        schemaEnsured.delete(db);
         throw error;
       });
+    schemaEnsured.set(db, ready);
   }
-  return schemaEnsured;
+  return ready;
 }
 
 export async function loadTasks(db: D1Database, script: string): Promise<TaskRow[]> {
@@ -55,15 +55,6 @@ export async function loadTasks(db: D1Database, script: string): Promise<TaskRow
     .bind(script)
     .all<TaskRow>();
   return results ?? [];
-}
-
-export async function countTasks(db: D1Database): Promise<Record<string, number>> {
-  const { results } = await db
-    .prepare("SELECT script, COUNT(*) AS total FROM scheduled_tasks GROUP BY script")
-    .all<{ script: string; total: number }>();
-  const counts: Record<string, number> = {};
-  for (const row of results ?? []) counts[row.script] = Number(row.total);
-  return counts;
 }
 
 export async function replaceTasks(
@@ -100,22 +91,26 @@ export async function setSetting(db: D1Database, key: string, value: string): Pr
     .run();
 }
 
+// 构造 Intl.DateTimeFormat 比较贵，isolate 里复用同一份实例。
+const BEIJING_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  hour12: false,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 export function beijingClock(now: Date = new Date()): BeijingClock {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    hour12: false,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).formatToParts(now);
+  const parts = BEIJING_FORMATTER.formatToParts(now);
 
   const read = (type: Intl.DateTimeFormatPartTypes): number => {
     const found = parts.find((p) => p.type === type);
     return Number(found?.value ?? "0");
   };
 
+  // en-CA + hour12:false 在部分运行时会把午夜给成 24，取模归一到 0–23。
   const hour = read("hour") % 24;
   const year = read("year");
   const month = read("month");
@@ -136,6 +131,7 @@ export function toUtcDay(yyyymmdd: string): number | null {
   const y = Number(yyyymmdd.slice(0, 4));
   const m = Number(yyyymmdd.slice(4, 6));
   const d = Number(yyyymmdd.slice(6, 8));
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
   const stamp = Date.UTC(y, m - 1, d);
   const back = new Date(stamp);
   if (back.getUTCFullYear() !== y || back.getUTCMonth() !== m - 1 || back.getUTCDate() !== d) {
@@ -158,25 +154,83 @@ export function diffInDays(fromYmd: string, toYmd: string): number | null {
 const WEBHOOK_LIMIT_BYTES = 2048;
 const WEBHOOK_TIMEOUT_MS = 8000;
 
-function groupByBytes(messages: string[]): string[][] {
-  const encoder = new TextEncoder();
-  const groups: string[][] = [];
+const encoder = new TextEncoder();
+
+function byteLength(text: string): number {
+  return encoder.encode(text).length;
+}
+
+/**
+ * 按企业微信的 2048 字节上限把多条消息切成若干片。
+ *
+ * 单条消息本身就可能超过上限（比如很长的提醒文案），这时不能把它硬塞进一片
+ * —— 那样整片都会被企业微信拒收。所以超长的单条按字节切成多段，各自成片。
+ */
+interface Chunk {
+  content: string;
+  /** 这一片里包含了第几条消息（超长消息会出现在多个片里）。 */
+  indices: number[];
+}
+
+function chunkMessages(messages: string[]): Chunk[] {
+  const chunks: Chunk[] = [];
   let current: string[] = [];
+  let currentIndices: number[] = [];
   let size = 0;
 
-  for (const message of messages) {
-    const cost = encoder.encode(`${message}\n`).length;
-    if (size + cost > WEBHOOK_LIMIT_BYTES && current.length > 0) {
-      groups.push(current);
+  const flush = () => {
+    if (current.length > 0) {
+      chunks.push({ content: current.join("\n"), indices: currentIndices });
       current = [];
+      currentIndices = [];
       size = 0;
     }
+  };
+
+  messages.forEach((message, index) => {
+    const bytes = byteLength(message);
+
+    if (bytes > WEBHOOK_LIMIT_BYTES) {
+      // 单条就超限：先清空当前片，再把这条按字节硬切。
+      flush();
+      for (const piece of splitByBytes(message, WEBHOOK_LIMIT_BYTES)) {
+        chunks.push({ content: piece, indices: [index] });
+      }
+      return;
+    }
+
+    const cost = bytes + 1; // 片内消息之间用换行分隔，按 +1 估算偏保守
+    if (size + cost > WEBHOOK_LIMIT_BYTES) flush();
     current.push(message);
+    currentIndices.push(index);
+    size += cost;
+  });
+
+  flush();
+  return chunks;
+}
+
+/**
+ * 把一段文本按字节上限切分，尽量不切断多字节字符。
+ * 用 Array.from 按码点遍历，避免把 emoji / 中文拆成半个字符。
+ */
+function splitByBytes(text: string, limit: number): string[] {
+  const pieces: string[] = [];
+  let current = "";
+  let size = 0;
+
+  for (const char of text) {
+    const cost = byteLength(char);
+    if (size + cost > limit && current !== "") {
+      pieces.push(current);
+      current = "";
+      size = 0;
+    }
+    current += char;
     size += cost;
   }
-  if (current.length > 0) groups.push(current);
-
-  return groups;
+  if (current !== "") pieces.push(current);
+  return pieces;
 }
 
 async function pushChunk(webhook: string, content: string): Promise<string | null> {
@@ -208,17 +262,24 @@ export interface DeliverResult {
 }
 
 export async function deliver(tasks: TaskRow[], webhook: string): Promise<DeliverResult> {
-  const groups = groupByBytes(tasks.map((task) => task.message));
+  const chunks = chunkMessages(tasks.map((task) => task.message));
   const errors: string[] = [];
-  let sent = 0;
+  // 用下标去重：超长消息被切成多片时，只有全部片都发成功才算这条送达。
+  const failed = new Set<number>();
 
-  for (const group of groups) {
-    const failure = await pushChunk(webhook, group.join("\n"));
-    if (failure) errors.push(failure);
-    else sent += group.length;
+  for (const chunk of chunks) {
+    const failure = await pushChunk(webhook, chunk.content);
+    if (failure) {
+      errors.push(failure);
+      for (const index of chunk.indices) failed.add(index);
+    }
   }
 
-  return { sent, total: tasks.length, errors: [...new Set(errors)] };
+  return {
+    sent: tasks.length - failed.size,
+    total: tasks.length,
+    errors: [...new Set(errors)],
+  };
 }
 
 export interface CheckResult {
@@ -226,6 +287,6 @@ export interface CheckResult {
   message: string;
 }
 
-export function ok(message: string, sent = 0): CheckResult {
-  return { sent, message };
+export function ok(message: string): CheckResult {
+  return { sent: 0, message };
 }

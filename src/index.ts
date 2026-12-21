@@ -1,8 +1,6 @@
 import {
   type Env,
   WEBHOOK_KEY,
-  beijingClock,
-  countTasks,
   ensureSchema,
   getSetting,
   loadTasks,
@@ -14,18 +12,19 @@ import { findScript, scripts, type ScriptDef } from "./scripts";
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    },
   });
-}
-
-function assets(request: Request, env: Env): Promise<Response> {
-  return env.ASSETS.fetch(request);
 }
 
 async function readBody(request: Request): Promise<Record<string, unknown> | null> {
   try {
     const data = await request.json<unknown>();
-    return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
+    // 数组也是 object，但它不可能是我们要的请求体，一并拒掉。
+    if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+    return data as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -121,63 +120,65 @@ interface RunReport {
   message: string;
 }
 
-// 不设任何"每天只推一次"的限制：每次触发都按当天重新判断，命中就发。
-// 触发几次就发几次，所以 Cron 配成一天一条、还是一天多条，都由后台决定。
-async function runOnce(def: ScriptDef, env: Env, at: Date): Promise<RunReport> {
-  const result = await def.check(env, at);
-  return { id: def.id, name: def.name, sent: result.sent, message: result.message };
-}
-
 // 触发时不看具体时刻，直接按"今天"判断有没有要推的任务，命中就发。
 // 判定用的是 event.scheduledTime（计划触发的那一刻）而不是执行时的墙上时钟，
 // 触发晚几秒不影响"今天是哪天"的判断。
+// 不设任何"每天只推一次"的限制：Cron 配几条就触发几次，每次都重新判断并推送。
 async function runScheduled(env: Env, at: Date): Promise<RunReport[]> {
   await ensureSchema(env.DB);
-  const reports: RunReport[] = [];
-  for (const def of scripts) reports.push(await runOnce(def, env, at));
-  return reports;
+  // 三类提醒互不依赖，并发跑；单个失败不影响其他类型，也不会让整次触发抛错。
+  const settled = await Promise.allSettled(
+    scripts.map(async (def): Promise<RunReport> => {
+      const result = await def.check(env, at);
+      return { id: def.id, name: def.name, sent: result.sent, message: result.message };
+    })
+  );
+
+  return settled.map((outcome, index) => {
+    const def = scripts[index];
+    if (outcome.status === "fulfilled") return outcome.value;
+    const reason = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+    return { id: def.id, name: def.name, sent: 0, message: `执行出错：${reason}` };
+  });
 }
+
+type Handler = (request: Request, url: URL, env: Env) => Promise<Response> | Response;
+
+// 路由表：一条路径对应一组「方法 → 处理函数」，找不到就是 404 / 405。
+const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
+  "/api/meta": {
+    GET: () => json({ timezone: "Asia/Shanghai", scripts: scripts.map(describe) }),
+  },
+  "/api/settings": {
+    GET: (_request, _url, env) => readSettings(env),
+    POST: (request, _url, env) => saveSettings(request, env),
+  },
+  "/api/tasks": {
+    GET: (_request, url, env) => {
+      const def = findScript(url.searchParams.get("id") ?? "");
+      return def ? readScript(def, env) : json({ error: "未知的提醒类型" }, 400);
+    },
+    POST: (request, _url, env) => writeScript(request, env),
+  },
+  "/api/execute": {
+    POST: (request, _url, env) => runNow(request, env),
+  },
+};
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/")) return assets(request, env);
+    // 非 /api/ 的请求全部交给静态资源（index.html / app.js / styles.css）。
+    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
     await ensureSchema(env.DB);
-    if (url.pathname === "/api/meta" && request.method === "GET") {
-      return json({ timezone: "Asia/Shanghai", scripts: scripts.map(describe) });
-    }
 
-    if (url.pathname === "/api/status" && request.method === "GET") {
-      const [counts, webhook] = await Promise.all([countTasks(env.DB), getSetting(env.DB, WEBHOOK_KEY)]);
-      return json({
-        healthy: true,
-        clock: beijingClock(),
-        scripts: scripts.map((def) => ({ id: def.id, name: def.name, count: counts[def.key] ?? 0 })),
-        webhookConfigured: webhook !== "",
-      });
-    }
+    const route = ROUTES[url.pathname];
+    if (!route) return json({ error: "接口不存在" }, 404);
+    const handler = route[request.method];
+    if (!handler) return json({ error: "不支持的请求方法" }, 405);
 
-    if (url.pathname === "/api/settings") {
-      if (request.method === "GET") return readSettings(env);
-      if (request.method === "POST") return saveSettings(request, env);
-      return json({ error: "method_not_allowed" }, 405);
-    }
-
-    if (url.pathname === "/api/tasks") {
-      if (request.method === "GET") {
-        const def = findScript(url.searchParams.get("id") ?? "");
-        return def ? readScript(def, env) : json({ error: "未知的提醒类型" }, 400);
-      }
-      if (request.method === "POST") return writeScript(request, env);
-      return json({ error: "method_not_allowed" }, 405);
-    }
-
-    if (url.pathname === "/api/execute" && request.method === "POST") {
-      return runNow(request, env);
-    }
-
-    return json({ error: "not_found" }, 404);
+    return handler(request, url, env);
   },
 
   async scheduled(event: ScheduledController, env: Env): Promise<void> {
