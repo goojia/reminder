@@ -66,15 +66,6 @@ export async function countTasks(db: D1Database): Promise<Record<string, number>
   return counts;
 }
 
-// 用主键冲突做原子占位：并发触发里只有一个能插入成功，另一个拿到 changes === 0。
-export async function claimSlot(db: D1Database, script: string, stamp: string): Promise<boolean> {
-  const { meta } = await db
-    .prepare("INSERT OR IGNORE INTO push_log (script, stamp) VALUES (?, ?)")
-    .bind(script, stamp)
-    .run();
-  return (meta.changes ?? 0) > 0;
-}
-
 export async function replaceTasks(
   db: D1Database,
   script: string,

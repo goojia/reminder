@@ -2,7 +2,6 @@ import {
   type Env,
   WEBHOOK_KEY,
   beijingClock,
-  claimSlot,
   countTasks,
   ensureSchema,
   getSetting,
@@ -122,20 +121,14 @@ interface RunReport {
   message: string;
 }
 
-// 去重锁按「提醒类型 + 北京日期」占位：每天只推一次，Cron 哪怕重复触发，
-// 同一类型当天也只发一条。（手动「立即执行」是强制推送，不走这把锁。）
+// 不设任何"每天只推一次"的限制：每次触发都按当天重新判断，命中就发。
+// 触发几次就发几次，所以 Cron 配成一天一条、还是一天多条，都由后台决定。
 async function runOnce(def: ScriptDef, env: Env, at: Date): Promise<RunReport> {
-  const today = beijingClock(at).yyyymmdd;
-  if (!(await claimSlot(env.DB, def.key, today))) {
-    return { id: def.id, name: def.name, sent: 0, message: "今天已经推送过，跳过重复推送" };
-  }
-
   const result = await def.check(env, at);
   return { id: def.id, name: def.name, sent: result.sent, message: result.message };
 }
 
-// 后台每天只配一条 Cron。触发时不看具体时刻，直接按"今天"判断有没有要推的任务，
-// 命中就发；当天的日锁占上之后，重复触发都不会再发第二次。
+// 触发时不看具体时刻，直接按"今天"判断有没有要推的任务，命中就发。
 // 判定用的是 event.scheduledTime（计划触发的那一刻）而不是执行时的墙上时钟，
 // 触发晚几秒不影响"今天是哪天"的判断。
 async function runScheduled(env: Env, at: Date): Promise<RunReport[]> {
