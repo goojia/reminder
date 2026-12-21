@@ -22,10 +22,6 @@ const el = {
   openSettings: document.getElementById("open-settings"),
 };
 
-function scheduleHint() {
-  return "Cron 每次触发都按当天任务推送";
-}
-
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
@@ -48,14 +44,10 @@ function scriptById(id) {
   return state.scripts.find((s) => s.id === id);
 }
 
-function accentClass(id) {
-  return `accent-${id}`;
-}
-
 function navButton(item, cls, iconCls, labelCls) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = `${cls} ${accentClass(item.id)}`;
+  button.className = `${cls} accent-${item.id}`;
   button.dataset.id = item.id;
   button.innerHTML = `<span class="${iconCls}">${item.icon}</span><span class="${labelCls}">${item.name}</span>`;
   button.addEventListener("click", () => navigate(item.id));
@@ -64,11 +56,7 @@ function navButton(item, cls, iconCls, labelCls) {
 
 function buildNav() {
   el.nav.replaceChildren(
-    ...state.scripts.map((item) => {
-      const button = navButton(item, "nav-item", "nav-icon", "nav-label");
-      button.insertAdjacentHTML("beforeend", '<span class="nav-dot" hidden></span>');
-      return button;
-    })
+    ...state.scripts.map((item) => navButton(item, "nav-item", "nav-icon", "nav-label"))
   );
 
   el.tabbar.replaceChildren(
@@ -96,7 +84,7 @@ function webhookNotice() {
 function panelMarkup(item) {
   const format = item.format.map((line) => `<li>${escapeHtml(line)}</li>`).join("");
   return `
-    <form class="panel ${accentClass(item.id)}" id="form" autocomplete="off">
+    <form class="panel accent-${item.id}" id="form" autocomplete="off">
       ${webhookNotice()}
 
       <section class="card">
@@ -301,7 +289,7 @@ async function selectScript(id) {
   state.active = id;
   markActive(id);
   document.body.dataset.active = id;
-  setTopbar(`${item.icon} ${item.name}`, item.tagline, "载入中…", scheduleHint());
+  setTopbar(`${item.icon} ${item.name}`, item.tagline, "载入中…", "Cron 每次触发都按当天任务推送");
 
   el.panel.innerHTML = panelMarkup(item);
   wireNotice();
